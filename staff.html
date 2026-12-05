@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QR受付">
+<meta name="theme-color" content="#111214">
+<link rel="manifest" href="staff.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>QR受付</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+</head>
+<body class="staff">
+<div class="wrap">
+
+  <!-- 端末登録 -->
+  <section id="vJoin" class="hidden">
+    <h1>受付端末の登録</h1>
+    <div class="card stack">
+      <p class="muted" style="margin:0">管理画面の「受付端末を追加」に出ているQRコードを読み取ると登録できます。</p>
+      <button class="block big" id="joinScanBtn">📷 登録用QRを読み取る</button>
+      <p class="muted small" style="margin:14px 0 0">または、イベントとPINを入力して登録</p>
+      <label for="joinEvent">イベント</label>
+      <select id="joinEvent"></select>
+      <label for="joinPin">PIN（6桁）</label>
+      <input id="joinPin" type="text" inputmode="numeric" maxlength="6" autocomplete="off">
+      <div id="joinError" class="error hidden"></div>
+      <button class="block sub" id="joinBtn">この端末を登録</button>
+    </div>
+  </section>
+
+  <!-- 受付メイン -->
+  <section id="vMain" class="hidden">
+    <div class="muted small">受付中のイベント</div>
+    <h1 id="evName" style="margin-top:2px"></h1>
+    <div class="counter" style="margin-bottom:14px">
+      <div class="stat"><div class="k">ツイプラ組 受付済み</div><div class="v" id="cntTw">0</div></div>
+      <div class="stat"><div class="k">当日参加</div><div class="v" id="cntWk">0</div></div>
+    </div>
+    <div class="stack">
+      <button class="block big" id="scanBtn">📷 QRコードを読み取る</button>
+      <button class="block big sub" id="walkBtn">＋ 当日参加（<span id="walkPrice"></span>）</button>
+      <div class="grid2">
+        <button class="sub" id="manualBtn">X IDで受付</button>
+        <button class="sub" id="undoBtn">直前の当日参加を取消</button>
+      </div>
+    </div>
+    <p class="muted small center" style="margin-top:28px">
+      ツイプラ組 <span id="twPrice"></span> ／ 当日参加 <span id="wkPrice2"></span><br>
+      <a href="#" id="leaveBtn" style="color:inherit">この端末の登録を解除</a>
+    </p>
+  </section>
+
+  <!-- X ID手入力 -->
+  <section id="vManual" class="hidden">
+    <h1>X IDで受付</h1>
+    <div class="card stack">
+      <div class="xid-input"><span>@</span><input id="manualXid" type="text" inputmode="email" autocapitalize="off" spellcheck="false"></div>
+      <button class="block big" id="manualGo">受付する</button>
+      <button class="block sub" id="manualCancel">戻る</button>
+    </div>
+  </section>
+
+  <div id="loading" class="muted center">読み込み中…</div>
+</div>
+
+<!-- カメラ -->
+<div id="scanner" class="overlay hidden">
+  <video id="video" playsinline muted></video>
+  <div class="scan-frame"></div>
+  <div class="bar"><button class="block sub" id="scanClose">閉じる</button></div>
+</div>
+<canvas id="canvas" class="hidden"></canvas>
+
+<!-- 結果表示 -->
+<div id="result" class="result hidden">
+  <div class="label" id="rLabel"></div>
+  <div class="name" id="rName"></div>
+  <div class="xid" id="rXid"></div>
+  <div class="price" id="rPrice"></div>
+  <div class="note" id="rNote"></div>
+  <button id="rNext">次へ</button>
+</div>
+
+<script type="module">
+import { db, auth, authReady, isAdminUser, normalizeXid, XID_RE, yen, fmtTime, toast, QR_PREFIX } from "./common.js";
+import { signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, getDoc, setDoc, deleteDoc, addDoc, collection, getDocs, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const $ = (id) => document.getElementById(id);
+const views = ["vJoin", "vMain", "vManual"];
+function show(v) { $("loading").classList.add("hidden"); views.forEach((x) => $(x).classList.toggle("hidden", x !== v)); }
+
+const LS_EVENT = "qru_staff_event";
+const LS_WALK = (eid) => "qru_walk_" + eid;
+let user = null, eid = null, ev = {}, unsubs = [];
+
+// ---------- 登録 ----------
+async function join(e, pin) {
+  await setDoc(doc(db, "events", e, "staff", user.uid), { pin: String(pin), joinedAt: serverTimestamp(), device: navigator.userAgent.slice(0, 120) });
+  localStorage.setItem(LS_EVENT, e);
+}
+
+async function showJoin(msg) {
+  stopMain();
+  const snap = await getDocs(collection(db, "events"));
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  $("joinEvent").innerHTML = list.map((e) => `<option value="${e.id}">${(e.date || "") + "　" + (e.name || "")}</option>`).join("");
+  $("joinError").classList.toggle("hidden", !msg);
+  $("joinError").textContent = msg || "";
+  show("vJoin");
+}
+
+$("joinBtn").onclick = async () => {
+  const e = $("joinEvent").value, pin = $("joinPin").value.trim();
+  if (!e || !/^\d{6}$/.test(pin)) { $("joinError").textContent = "イベントを選び、6桁のPINを入力してください。"; $("joinError").classList.remove("hidden"); return; }
+  $("joinBtn").disabled = true;
+  try { await join(e, pin); await startMain(e); }
+  catch (err) { console.error(err); $("joinError").textContent = "登録できませんでした。PINが正しいか確認してください。"; $("joinError").classList.remove("hidden"); }
+  finally { $("joinBtn").disabled = false; }
+};
+
+// ---------- メイン ----------
+function stopMain() { unsubs.forEach((u) => u()); unsubs = []; }
+
+async function startMain(e) {
+  stopMain();
+  eid = e;
+  if (!isAdminUser(user)) {
+    const me = await getDoc(doc(db, "events", eid, "staff", user.uid));
+    if (!me.exists()) { localStorage.removeItem(LS_EVENT); return showJoin("この端末の登録が解除されています。もう一度登録してください。"); }
+  }
+  const onErr = (err) => { console.error(err); if (err.code === "permission-denied") { localStorage.removeItem(LS_EVENT); showJoin("この端末の登録が解除されました。"); } };
+  unsubs.push(onSnapshot(doc(db, "events", eid), (s) => {
+    if (!s.exists()) { localStorage.removeItem(LS_EVENT); showJoin("イベントが削除されました。"); return; }
+    ev = s.data();
+    $("evName").textContent = ev.name || "";
+    $("walkPrice").textContent = yen(ev.priceWalkin);
+    $("wkPrice2").textContent = yen(ev.priceWalkin);
+    $("twPrice").textContent = yen(ev.priceTwipla);
+  }, onErr));
+  unsubs.push(onSnapshot(collection(db, "events", eid, "checkins"), (s) => { $("cntTw").textContent = s.size; }, onErr));
+  unsubs.push(onSnapshot(collection(db, "events", eid, "walkins"), (s) => { $("cntWk").textContent = s.size; }, onErr));
+  show("vMain");
+  keepAwake();
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => wakeLock = null); } } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && eid) keepAwake(); });
+
+// ---------- 結果表示 ----------
+let afterResult = null;
+function showResult(kind, { label = "", name = "", xid = "", price = "", note = "" }, next) {
+  const r = $("result");
+  r.className = "result " + kind;
+  $("rLabel").textContent = label;
+  $("rName").textContent = name;
+  $("rXid").textContent = xid;
+  $("rPrice").textContent = price;
+  $("rNote").textContent = note;
+  afterResult = next || null;
+}
+$("rNext").onclick = () => { $("result").classList.add("hidden"); $("result").className = "result hidden"; const f = afterResult; afterResult = null; if (f) f(); };
+
+// ---------- ツイプラ組の受付 ----------
+async function checkin(key) {
+  if (!XID_RE.test(key)) return { kind: "ng", data: { label: "読み取りエラー", name: "X IDが正しくありません" } };
+  const aSnap = await getDoc(doc(db, "events", eid, "attendees", key));
+  if (!aSnap.exists()) return { kind: "ng", data: { label: "参加者リストに見つかりません", name: "@" + key, note: "当日参加として受付してください" } };
+  const a = aSnap.data();
+  const ref = doc(db, "events", eid, "checkins", key);
+  const price = Number(ev.priceTwipla) || 0;
+  const res = await runTransaction(db, async (tx) => {
+    const c = await tx.get(ref);
+    if (c.exists()) return { already: true, at: c.data().at };
+    tx.set(ref, { name: a.name || "", xid: a.xid || key, price, at: serverTimestamp(), by: user.uid });
+    return { already: false };
+  });
+  if (res.already) return { kind: "warn", data: { label: "すでに受付済みです", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), note: res.at ? "受付時刻 " + fmtTime(res.at) : "" } };
+  return { kind: "ok", data: { label: "参加者", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), price: yen(price), note: "お酒を飲まれる方は身分証を確認してください" } };
+}
+
+async function handleCode(text, resume) {
+  const parts = String(text).split(":");
+  let r;
+  if (parts[0] !== QR_PREFIX || parts.length !== 3) r = { kind: "ng", data: { label: "読み取りエラー", name: "受付用のQRコードではありません" } };
+  else if (parts[1] !== eid) r = { kind: "ng", data: { label: "読み取りエラー", name: "別のイベントのQRコードです" } };
+  else {
+    try { r = await checkin(parts[2]); }
+    catch (e) { console.error(e); r = { kind: "ng", data: { label: "通信エラー", name: "もう一度読み取ってください" } }; }
+  }
+  showResult(r.kind, r.data, resume);
+}
+
+// ---------- カメラ ----------
+let stream = null, scanning = false, scanHandler = handleCode;
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+async function openScanner() {
+  $("scanner").classList.remove("hidden");
+  try {
+    if (!stream) {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      video.srcObject = stream;
+    }
+    await video.play();
+    scanning = true;
+    scanLoop();
+  } catch (e) {
+    console.error(e);
+    closeScanner();
+    toast("カメラを起動できませんでした。カメラへのアクセスを許可してください。");
+  }
+}
+function closeScanner() {
+  scanning = false;
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  $("scanner").classList.add("hidden");
+}
+function scanLoop() {
+  if (!scanning) return;
+  if (video.readyState >= 2 && video.videoWidth) {
+    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+    const w = Math.round(video.videoWidth * scale), h = Math.round(video.videoHeight * scale);
+    canvas.width = w; canvas.height = h;
+    ctx.drawImage(video, 0, 0, w, h);
+    const code = window.jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: "dontInvert" });
+    if (code && code.data) {
+      scanning = false;
+      scanHandler(code.data, () => { scanning = true; scanLoop(); });
+      return;
+    }
+  }
+  setTimeout(() => requestAnimationFrame(scanLoop), 100);
+}
+$("scanBtn").onclick = () => { scanHandler = handleCode; openScanner(); };
+
+// 登録用QR（staff.html?e=...&k=...）を読み取る
+async function handleJoinCode(text, resume) {
+  let e = null, k = null;
+  try { const u = new URL(text); e = u.searchParams.get("e"); k = u.searchParams.get("k"); } catch (err) {}
+  if (!e || !k) { showResult("ng", { label: "読み取りエラー", name: "登録用のQRコードではありません" }, resume); return; }
+  closeScanner();
+  try { await join(e, k); await startMain(e); }
+  catch (err) { console.error(err); showJoin("登録に失敗しました。PINが変更されていないか確認してください。"); }
+}
+$("joinScanBtn").onclick = () => { scanHandler = handleJoinCode; openScanner(); };
+$("scanClose").onclick = closeScanner;
+
+// ---------- 当日参加 ----------
+$("walkBtn").onclick = async () => {
+  $("walkBtn").disabled = true;
+  try {
+    const price = Number(ev.priceWalkin) || 0;
+    const ref = await addDoc(collection(db, "events", eid, "walkins"), { price, at: serverTimestamp(), by: user.uid });
+    const stack = JSON.parse(localStorage.getItem(LS_WALK(eid)) || "[]");
+    stack.push(ref.id);
+    localStorage.setItem(LS_WALK(eid), JSON.stringify(stack.slice(-50)));
+    showResult("walk", { label: "当日参加", price: yen(price), note: "お酒を飲まれる方は身分証を確認してください" });
+  } catch (e) { console.error(e); toast("記録できませんでした。通信状態を確認してください。"); }
+  finally { $("walkBtn").disabled = false; }
+};
+$("undoBtn").onclick = async () => {
+  const stack = JSON.parse(localStorage.getItem(LS_WALK(eid)) || "[]");
+  const id = stack[stack.length - 1];
+  if (!id) return toast("この端末で取り消せる当日参加はありません");
+  if (!confirm("直前に記録した当日参加を1件取り消しますか？")) return;
+  try {
+    await deleteDoc(doc(db, "events", eid, "walkins", id));
+    stack.pop();
+    localStorage.setItem(LS_WALK(eid), JSON.stringify(stack));
+    toast("当日参加を1件取り消しました");
+  } catch (e) { console.error(e); toast("取り消せませんでした"); }
+};
+
+// ---------- X ID手入力 ----------
+$("manualBtn").onclick = () => { $("manualXid").value = ""; show("vManual"); setTimeout(() => $("manualXid").focus(), 50); };
+$("manualCancel").onclick = () => show("vMain");
+$("manualGo").onclick = async () => {
+  const key = normalizeXid($("manualXid").value);
+  if (!key) return;
+  $("manualGo").disabled = true;
+  try { const r = await checkin(key); showResult(r.kind, r.data, () => show("vMain")); }
+  catch (e) { console.error(e); toast("通信エラーが発生しました"); }
+  finally { $("manualGo").disabled = false; }
+};
+
+// ---------- 登録解除 ----------
+$("leaveBtn").onclick = async (e) => {
+  e.preventDefault();
+  if (!confirm("この端末の受付登録を解除しますか？")) return;
+  try { if (!isAdminUser(user)) await deleteDoc(doc(db, "events", eid, "staff", user.uid)); } catch (err) {}
+  localStorage.removeItem(LS_EVENT);
+  eid = null;
+  showJoin();
+};
+
+// ---------- 起動 ----------
+(async () => {
+  try {
+    user = await authReady();
+    if (!user) user = (await signInAnonymously(auth)).user;
+    const p = new URLSearchParams(location.search);
+    if (p.get("e") && p.get("k")) {
+      const e = p.get("e"), k = p.get("k");
+      history.replaceState(null, "", location.pathname);
+      try { await join(e, k); }
+      catch (err) { console.error(err); return showJoin("QRコードからの登録に失敗しました。PINが変更されていないか確認してください。"); }
+    }
+    const saved = localStorage.getItem(LS_EVENT);
+    if (saved) await startMain(saved); else await showJoin();
+  } catch (e) {
+    console.error(e);
+    $("loading").textContent = "起動に失敗しました。通信状態を確認して再読み込みしてください。";
+  }
+})();
+</script>
+</body>
+</html>

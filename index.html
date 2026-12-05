@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>入場QRコード</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>入場QRコード</h1>
+
+  <!-- イベント選択 -->
+  <section id="vEvents" class="hidden">
+    <p class="muted">参加するイベントを選んでください。</p>
+    <div id="eventList"></div>
+  </section>
+
+  <!-- X ID入力 -->
+  <section id="vInput" class="hidden">
+    <div class="card">
+      <div class="muted small">イベント</div>
+      <div id="inEvName" style="font-weight:700;font-size:1.05rem"></div>
+      <div id="inEvDate" class="muted small"></div>
+    </div>
+    <div class="card">
+      <form id="xidForm">
+        <label for="xid">ツイプラで参加表明したXのID</label>
+        <div class="xid-input"><span>@</span><input id="xid" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="example_id"></div>
+        <div id="inError" class="error hidden" style="margin-top:12px"></div>
+        <button type="submit" class="block big" style="margin-top:14px" id="xidBtn">QRコードを表示</button>
+      </form>
+    </div>
+    <button class="sub block" id="backToEvents">イベントを選び直す</button>
+  </section>
+
+  <!-- QR表示 -->
+  <section id="vTicket" class="hidden">
+    <div class="card center">
+      <div id="tkEvName" style="font-weight:700"></div>
+      <div id="tkEvDate" class="muted small"></div>
+      <div style="font-size:1.6rem;font-weight:800;margin:14px 0 2px;word-break:break-all"><span id="tkName"></span> 様</div>
+      <div id="tkXid" class="muted"></div>
+      <div class="qrbox" style="margin-top:14px"><img id="tkQr" alt="入場用QRコード"></div>
+      <p class="muted small" style="margin:12px 0 0">受付でこの画面をご提示ください</p>
+    </div>
+    <div class="notice stack">
+      <div>🍺 <b>お酒を飲まれる方へ</b><br>年齢確認のため、身分証（運転免許証・マイナンバーカードなど）を手元にご用意ください。</div>
+    </div>
+    <p class="muted small">この画面のスクリーンショットを保存しておくと、当日電波が悪くても受付できます。</p>
+    <button class="sub block" id="otherXid">別のX IDで表示する</button>
+  </section>
+
+  <div id="loading" class="muted center">読み込み中…</div>
+</div>
+
+<script type="module">
+import { db, normalizeXid, XID_RE, esc, qrDataUrl, fmtDate, QR_PREFIX } from "./common.js";
+import { collection, query, where, getDocs, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const $ = (id) => document.getElementById(id);
+const views = ["vEvents", "vInput", "vTicket"];
+function show(v) { $("loading").classList.add("hidden"); views.forEach((x) => $(x).classList.toggle("hidden", x !== v)); window.scrollTo(0, 0); }
+
+const params = new URLSearchParams(location.search);
+let fixedEvent = params.get("e");
+let current = null; // {id, ...data}
+
+const memKey = (eid) => "qru_ticket_" + eid;
+
+async function loadEvent(eid) {
+  const snap = await getDoc(doc(db, "events", eid));
+  if (!snap.exists() || !snap.data().published) return null;
+  return { id: snap.id, ...snap.data() };
+}
+
+async function showEvents() {
+  const snap = await getDocs(query(collection(db, "events"), where("published", "==", true)));
+  const today = new Date(); today.setDate(today.getDate() - 1);
+  const limit = today.toISOString().slice(0, 10);
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((e) => !e.date || e.date >= limit)
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  $("eventList").innerHTML = list.length
+    ? list.map((e) => `<button class="event-item" data-id="${esc(e.id)}"><b>${esc(e.name)}</b><span class="muted small">${esc(fmtDate(e.date, e.time))}${e.venue ? "　" + esc(e.venue) : ""}</span></button>`).join("")
+    : `<div class="card muted">現在受付中のイベントはありません。</div>`;
+  $("eventList").querySelectorAll("button").forEach((b) => b.onclick = () => {
+    current = list.find((e) => e.id === b.dataset.id);
+    openEvent();
+  });
+  show("vEvents");
+}
+
+function openEvent() {
+  const saved = localStorage.getItem(memKey(current.id));
+  if (saved) { tryLookup(saved, true); return; }
+  showInput();
+}
+
+function showInput() {
+  $("inEvName").textContent = current.name;
+  $("inEvDate").textContent = fmtDate(current.date, current.time) + (current.venue ? "　" + current.venue : "");
+  $("inError").classList.add("hidden");
+  $("backToEvents").classList.toggle("hidden", !!fixedEvent);
+  show("vInput");
+}
+
+async function tryLookup(raw, silent) {
+  const key = normalizeXid(raw);
+  const err = (m) => { if (silent) { showInput(); return; } $("inError").textContent = m; $("inError").classList.remove("hidden"); };
+  if (!XID_RE.test(key)) return err("X IDの形式が正しくありません。@のあとの英数字を入力してください。");
+  $("xidBtn").disabled = true;
+  try {
+    const snap = await getDoc(doc(db, "events", current.id, "attendees", key));
+    if (!snap.exists()) {
+      localStorage.removeItem(memKey(current.id));
+      return err("参加者リストに見つかりませんでした。ツイプラで参加表明したX IDか確認してください。参加表明したばかりの場合は、反映までお待ちください。");
+    }
+    const a = snap.data();
+    localStorage.setItem(memKey(current.id), key);
+    $("tkEvName").textContent = current.name;
+    $("tkEvDate").textContent = fmtDate(current.date, current.time) + (current.venue ? "　" + current.venue : "");
+    $("tkName").textContent = a.name || a.xid || key;
+    $("tkXid").textContent = "@" + (a.xid || key);
+    $("tkQr").src = qrDataUrl(`${QR_PREFIX}:${current.id}:${key}`, 8);
+    show("vTicket");
+  } catch (e) {
+    console.error(e);
+    err("通信エラーが発生しました。電波の良い場所で、もう一度お試しください。");
+  } finally {
+    $("xidBtn").disabled = false;
+  }
+}
+
+$("xidForm").onsubmit = (e) => { e.preventDefault(); tryLookup($("xid").value, false); };
+$("backToEvents").onclick = () => { fixedEvent = null; showEvents(); };
+$("otherXid").onclick = () => { localStorage.removeItem(memKey(current.id)); $("xid").value = ""; showInput(); };
+
+(async () => {
+  try {
+    if (fixedEvent) {
+      current = await loadEvent(fixedEvent);
+      if (current) { openEvent(); return; }
+      fixedEvent = null;
+    }
+    await showEvents();
+  } catch (e) {
+    console.error(e);
+    $("loading").textContent = "読み込みに失敗しました。ページを再読み込みしてください。";
+  }
+})();
+</script>
+</body>
+</html>

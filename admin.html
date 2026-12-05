@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="QR受付 管理">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>QR受付 管理画面</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+  .cost-row { display: grid; grid-template-columns: 1fr 120px auto; gap: 8px; margin-bottom: 8px; }
+  .share { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .share .qrbox img { width: 160px; height: 160px; }
+  .url { font-size: .78rem; word-break: break-all; color: var(--sub); margin: 6px 0; }
+  .topbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .topbar select { flex: 1; }
+  @media (max-width: 640px) { .share { grid-template-columns: 1fr; } .cost-row { grid-template-columns: 1fr 100px auto; } }
+</style>
+</head>
+<body>
+<div class="wrap wide">
+
+  <!-- ログイン -->
+  <section id="vLogin" class="hidden" style="max-width:420px;margin:40px auto">
+    <h1>QR受付 管理画面</h1>
+    <form class="card" id="loginForm">
+      <label for="email">メールアドレス</label>
+      <input id="email" type="email" autocomplete="username">
+      <label for="pass">パスワード</label>
+      <input id="pass" type="password" autocomplete="current-password">
+      <div id="loginError" class="error hidden" style="margin-top:12px"></div>
+      <button class="block" style="margin-top:14px">ログイン</button>
+    </form>
+  </section>
+
+  <!-- メイン -->
+  <section id="vMain" class="hidden">
+    <div class="row tight" style="justify-content:space-between;margin-bottom:6px">
+      <h1 style="margin:0">QR受付 管理画面</h1>
+      <button class="sub mini" id="logoutBtn">ログアウト</button>
+    </div>
+    <div class="topbar">
+      <select id="eventSel"></select>
+      <button id="newEventBtn">＋ 新規イベント</button>
+    </div>
+
+    <div id="noEvent" class="card muted hidden">「＋ 新規イベント」からイベントを作成してください。</div>
+
+    <div id="eventArea" class="hidden">
+
+      <!-- 統計 -->
+      <div class="card">
+        <h2>集計</h2>
+        <div class="stat-grid">
+          <div class="stat"><div class="k">ツイプラ組 来場</div><div class="v" id="sTwCount">0</div><div class="muted small" id="sTwOf"></div></div>
+          <div class="stat"><div class="k">ツイプラ組 売上</div><div class="v" id="sTwSum">¥0</div></div>
+          <div class="stat"><div class="k">当日参加 来場</div><div class="v" id="sWkCount">0</div></div>
+          <div class="stat"><div class="k">当日参加 売上</div><div class="v" id="sWkSum">¥0</div></div>
+          <div class="stat"><div class="k">総来場人数</div><div class="v" id="sTotal">0</div></div>
+          <div class="stat"><div class="k">総売上</div><div class="v" id="sRevenue">¥0</div></div>
+          <div class="stat"><div class="k">費用合計</div><div class="v" id="sCost">¥0</div><div class="muted small" id="sCostDetail"></div></div>
+          <div class="stat"><div class="k">収支</div><div class="v" id="sProfit">¥0</div></div>
+        </div>
+      </div>
+
+      <!-- イベント情報 -->
+      <div class="card">
+        <h2>イベント情報</h2>
+        <label>イベント名</label>
+        <input id="fName" type="text">
+        <div class="grid2">
+          <div><label>開催日</label><input id="fDate" type="date"></div>
+          <div><label>開始時刻</label><input id="fTime" type="time"></div>
+        </div>
+        <label>会場</label>
+        <input id="fVenue" type="text">
+        <div class="grid2">
+          <div><label>参加費（ツイプラ組）</label><input id="fPriceTw" type="number" inputmode="numeric" min="0"></div>
+          <div><label>参加費（当日参加）</label><input id="fPriceWk" type="number" inputmode="numeric" min="0"></div>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;color:var(--ink);margin-top:14px">
+          <input id="fPublished" type="checkbox" style="width:20px;height:20px"> 客用サイトに公開する（オンにすると客がQRを出せるようになります）
+        </label>
+
+        <h3>費用（集計用・客や受付には表示されません）</h3>
+        <label>1人あたりの費用（ドリンク代など、来場1人ごとにかかる金額）</label>
+        <input id="fPerPerson" type="number" inputmode="numeric" min="0">
+        <label>固定費用（会場費など、人数に関係なくかかる金額）</label>
+        <div id="costRows"></div>
+        <button class="sub mini" id="addCostBtn">＋ 固定費用を追加</button>
+
+        <div style="margin-top:18px"><button class="block" id="saveBtn">保存</button></div>
+      </div>
+
+      <!-- 共有 -->
+      <div class="card">
+        <h2>URL・QRコード</h2>
+        <div class="share">
+          <div>
+            <b>客用ページ</b>
+            <div class="muted small">告知に貼るURL。開くとこのイベントのX ID入力画面になります。</div>
+            <div class="url" id="guestUrl"></div>
+            <div class="qrbox"><img id="guestQr" alt=""></div>
+            <div class="row tight" style="margin-top:8px"><button class="sub mini" id="copyGuest">URLをコピー</button></div>
+          </div>
+          <div>
+            <b>受付端末を追加</b>
+            <div class="muted small">受付アプリの「登録用QRを読み取る」でこのQRを読むと、その端末で受付できるようになります。</div>
+            <div class="url">PIN：<b id="staffPin" style="font-size:1.1rem;color:var(--ink)"></b>　登録済み端末：<span id="staffCount">0</span>台</div>
+            <div class="qrbox"><img id="staffQr" alt=""></div>
+            <div class="row tight" style="margin-top:8px;flex-wrap:wrap">
+              <button class="sub mini" id="openStaff">この端末で受付画面を開く</button>
+              <button class="sub mini" id="newPinBtn">PINを変更</button>
+              <button class="danger mini" id="revokeBtn">端末をすべて解除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 参加者リスト -->
+      <div class="card">
+        <h2>参加者リスト（ツイプラ組）　<span class="muted small" id="attCount"></span></h2>
+        <details>
+          <summary style="cursor:pointer;font-weight:600">参加者をまとめて追加する</summary>
+          <p class="muted small">1行に1人ずつ「名前」と「X ID」を貼り付けてください。区切りはタブ・カンマ・スペースのどれでもOKです。<br>例：<code>山田太郎 @yamada_t</code>　／　<code>山田太郎,yamada_t</code><br>同じX IDがすでにいる場合は名前が上書きされます。</p>
+          <textarea id="importText" placeholder="山田太郎 @yamada_t&#10;佐藤花子 @hanako_s"></textarea>
+          <div id="importPreview" class="muted small" style="margin:8px 0"></div>
+          <button id="importBtn">確認して追加</button>
+        </details>
+        <div class="row" style="margin-top:14px">
+          <input id="attSearch" type="text" placeholder="名前・X IDで絞り込み">
+        </div>
+        <div style="overflow-x:auto;margin-top:8px">
+          <table>
+            <thead><tr><th>名前</th><th>X ID</th><th>受付</th><th></th></tr></thead>
+            <tbody id="attBody"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:12px"><button class="danger mini" id="clearAttBtn">参加者リストを全削除</button></div>
+      </div>
+
+      <!-- 当日参加 -->
+      <div class="card">
+        <h2>当日参加の記録　<span class="muted small" id="wkCount"></span></h2>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>時刻</th><th>金額</th><th></th></tr></thead>
+            <tbody id="wkBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>イベントの削除</h2>
+        <p class="muted small">参加者リスト・受付記録もすべて削除されます。元に戻せません。</p>
+        <button class="danger" id="deleteEventBtn">このイベントを削除</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="loading" class="muted center">読み込み中…</div>
+</div>
+
+<script type="module">
+import { db, auth, authReady, isAdminUser, ADMIN_EMAIL, normalizeXid, XID_RE, yen, esc, qrDataUrl, fmtDate, fmtTime, baseUrl, toast } from "./common.js";
+import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const $ = (id) => document.getElementById(id);
+function show(v) { $("loading").classList.add("hidden"); ["vLogin", "vMain"].forEach((x) => $(x).classList.toggle("hidden", x !== v)); }
+
+let events = [], eid = null, ev = {}, secret = {}, attendees = [], checkins = new Map(), walkins = [], staffCount = 0;
+let evUnsubs = [], listUnsub = null;
+
+const newPin = () => String(Math.floor(Math.random() * 1000000)).padStart(6, "0");
+const num = (v) => Math.max(0, parseInt(v, 10) || 0);
+
+// ---------- ログイン ----------
+$("loginForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("loginError").classList.add("hidden");
+  try {
+    await signInWithEmailAndPassword(auth, $("email").value.trim(), $("pass").value);
+  } catch (err) {
+    console.error(err);
+    $("loginError").textContent = "ログインできませんでした。メールアドレスとパスワードを確認してください。";
+    $("loginError").classList.remove("hidden");
+  }
+};
+$("logoutBtn").onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, (user) => {
+  stopAll();
+  if (isAdminUser(user)) { startAdmin(); }
+  else {
+    if (user && !user.isAnonymous) {
+      $("loginError").textContent = "このアカウントは管理者ではありません（" + ADMIN_EMAIL + " でログインしてください）。";
+      $("loginError").classList.remove("hidden");
+    }
+    show("vLogin");
+  }
+});
+
+function stopAll() { evUnsubs.forEach((u) => u()); evUnsubs = []; if (listUnsub) { listUnsub(); listUnsub = null; } }
+
+// ---------- イベント一覧 ----------
+function startAdmin() {
+  show("vMain");
+  listUnsub = onSnapshot(collection(db, "events"), (s) => {
+    events = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    $("eventSel").innerHTML = events.map((e) => `<option value="${esc(e.id)}">${esc(fmtDate(e.date) || "日付未設定")}　${esc(e.name || "(無題)")}${e.published ? "" : "（非公開）"}</option>`).join("");
+    if (!events.length) { eid = null; $("noEvent").classList.remove("hidden"); $("eventArea").classList.add("hidden"); return; }
+    $("noEvent").classList.add("hidden");
+    const want = (eid && events.some((e) => e.id === eid)) ? eid : (localStorage.getItem("qru_admin_event") && events.some((e) => e.id === localStorage.getItem("qru_admin_event")) ? localStorage.getItem("qru_admin_event") : events[0].id);
+    $("eventSel").value = want;
+    if (want !== eid) selectEvent(want);
+  }, (err) => { console.error(err); toast("読み込みに失敗しました（権限エラー）"); });
+}
+$("eventSel").onchange = () => selectEvent($("eventSel").value);
+
+$("newEventBtn").onclick = async () => {
+  const ref = doc(collection(db, "events"));
+  const t = new Date();
+  const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  localStorage.setItem("qru_admin_event", ref.id);
+  await setDoc(doc(db, "events", ref.id, "secret", "config"), { staffPin: newPin(), perPersonCost: 0, fixedCosts: [] });
+  await setDoc(ref, { name: "新しいイベント", date: today, time: "", venue: "", priceTwipla: 0, priceWalkin: 0, published: false, createdAt: serverTimestamp() });
+  if (eid !== ref.id) selectEvent(ref.id);
+  $("eventSel").value = ref.id;
+  toast("イベントを作成しました。イベント情報を入力して保存してください。");
+};
+
+// ---------- イベント選択 ----------
+function selectEvent(id) {
+  evUnsubs.forEach((u) => u()); evUnsubs = [];
+  eid = id;
+  localStorage.setItem("qru_admin_event", id);
+  attendees = []; checkins = new Map(); walkins = []; secret = {}; ev = {};
+  $("eventArea").classList.remove("hidden");
+  let formFilled = false;
+  const tryFill = () => { if (!formFilled && ev._loaded && secret._loaded) { formFilled = true; fillForm(); } };
+
+  evUnsubs.push(onSnapshot(doc(db, "events", id), (s) => {
+    if (!s.exists()) return;
+    ev = { ...s.data(), _loaded: true };
+    tryFill(); renderShare(); renderStats();
+  }));
+  evUnsubs.push(onSnapshot(doc(db, "events", id, "secret", "config"), (s) => {
+    secret = { ...(s.exists() ? s.data() : {}), _loaded: true };
+    if (!secret.staffPin) { secret.staffPin = newPin(); setDoc(doc(db, "events", id, "secret", "config"), { staffPin: secret.staffPin }, { merge: true }); }
+    tryFill(); renderShare(); renderStats();
+  }));
+  evUnsubs.push(onSnapshot(collection(db, "events", id, "attendees"), (s) => {
+    attendees = s.docs.map((d) => ({ key: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || "", "ja"));
+    renderAttendees(); renderStats();
+  }));
+  evUnsubs.push(onSnapshot(collection(db, "events", id, "checkins"), (s) => {
+    checkins = new Map(s.docs.map((d) => [d.id, d.data()]));
+    renderAttendees(); renderStats();
+  }));
+  evUnsubs.push(onSnapshot(collection(db, "events", id, "walkins"), (s) => {
+    walkins = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => ((b.at?.seconds || 9e12) - (a.at?.seconds || 9e12)));
+    renderWalkins(); renderStats();
+  }));
+  evUnsubs.push(onSnapshot(collection(db, "events", id, "staff"), (s) => { staffCount = s.size; $("staffCount").textContent = staffCount; }));
+}
+
+// ---------- フォーム ----------
+function fillForm() {
+  $("fName").value = ev.name || "";
+  $("fDate").value = ev.date || "";
+  $("fTime").value = ev.time || "";
+  $("fVenue").value = ev.venue || "";
+  $("fPriceTw").value = ev.priceTwipla ?? 0;
+  $("fPriceWk").value = ev.priceWalkin ?? 0;
+  $("fPublished").checked = !!ev.published;
+  $("fPerPerson").value = secret.perPersonCost ?? 0;
+  $("costRows").innerHTML = "";
+  (secret.fixedCosts || []).forEach((c) => addCostRow(c.label, c.amount));
+}
+function addCostRow(label = "", amount = "") {
+  const row = document.createElement("div");
+  row.className = "cost-row";
+  row.innerHTML = `<input type="text" placeholder="項目（例：会場費）" value="${esc(label)}"><input type="number" inputmode="numeric" min="0" placeholder="金額" value="${esc(amount)}"><button class="sub mini">削除</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("costRows").appendChild(row);
+}
+$("addCostBtn").onclick = () => addCostRow();
+
+$("saveBtn").onclick = async () => {
+  const fixedCosts = [...$("costRows").querySelectorAll(".cost-row")].map((r) => {
+    const [l, a] = r.querySelectorAll("input");
+    return { label: l.value.trim(), amount: num(a.value) };
+  }).filter((c) => c.label || c.amount);
+  $("saveBtn").disabled = true;
+  try {
+    await updateDoc(doc(db, "events", eid), {
+      name: $("fName").value.trim() || "(無題)",
+      date: $("fDate").value, time: $("fTime").value,
+      venue: $("fVenue").value.trim(),
+      priceTwipla: num($("fPriceTw").value), priceWalkin: num($("fPriceWk").value),
+      published: $("fPublished").checked,
+    });
+    await setDoc(doc(db, "events", eid, "secret", "config"), { perPersonCost: num($("fPerPerson").value), fixedCosts }, { merge: true });
+    toast("保存しました");
+  } catch (e) { console.error(e); toast("保存に失敗しました"); }
+  finally { $("saveBtn").disabled = false; }
+};
+
+// ---------- 共有 ----------
+function guestUrl() { return baseUrl() + "index.html?e=" + encodeURIComponent(eid); }
+function staffUrl() { return baseUrl() + "staff.html?e=" + encodeURIComponent(eid) + "&k=" + encodeURIComponent(secret.staffPin || ""); }
+function renderShare() {
+  if (!eid || !secret.staffPin) return;
+  $("guestUrl").textContent = guestUrl() + (ev.published ? "" : "　※非公開中（客は開けません）");
+  $("guestQr").src = qrDataUrl(guestUrl(), 5);
+  $("staffPin").textContent = secret.staffPin;
+  $("staffQr").src = qrDataUrl(staffUrl(), 5);
+}
+$("copyGuest").onclick = async () => {
+  try { await navigator.clipboard.writeText(guestUrl()); toast("URLをコピーしました"); }
+  catch (e) { prompt("URLをコピーしてください", guestUrl()); }
+};
+$("openStaff").onclick = () => { location.href = staffUrl(); };
+$("newPinBtn").onclick = async () => {
+  if (!confirm("PINを変更しますか？\n登録済みの端末はそのまま使えます。新しく端末を登録するときは新しいPIN／QRを使います。")) return;
+  await setDoc(doc(db, "events", eid, "secret", "config"), { staffPin: newPin() }, { merge: true });
+  toast("PINを変更しました");
+};
+$("revokeBtn").onclick = async () => {
+  if (!confirm("このイベントに登録済みの受付端末をすべて解除しますか？\n解除された端末では受付できなくなります。")) return;
+  const s = await getDocs(collection(db, "events", eid, "staff"));
+  await deleteInBatches(s.docs.map((d) => d.ref));
+  await setDoc(doc(db, "events", eid, "secret", "config"), { staffPin: newPin() }, { merge: true });
+  toast("端末をすべて解除し、PINを変更しました");
+};
+
+// ---------- 集計 ----------
+function renderStats() {
+  const tw = [...checkins.values()];
+  const twCount = tw.length, twSum = tw.reduce((s, c) => s + (Number(c.price) || 0), 0);
+  const wkCount = walkins.length, wkSum = walkins.reduce((s, w) => s + (Number(w.price) || 0), 0);
+  const total = twCount + wkCount, revenue = twSum + wkSum;
+  const per = Number(secret.perPersonCost) || 0;
+  const fixed = (secret.fixedCosts || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const cost = per * total + fixed;
+  const profit = revenue - cost;
+  $("sTwCount").textContent = twCount + "人";
+  $("sTwOf").textContent = `参加表明 ${attendees.length}人中`;
+  $("sTwSum").textContent = yen(twSum);
+  $("sWkCount").textContent = wkCount + "人";
+  $("sWkSum").textContent = yen(wkSum);
+  $("sTotal").textContent = total + "人";
+  $("sRevenue").textContent = yen(revenue);
+  $("sCost").textContent = yen(cost);
+  $("sCostDetail").textContent = `1人あたり ${yen(per)}×${total}人 ＋ 固定 ${yen(fixed)}`;
+  $("sProfit").textContent = (profit < 0 ? "-" : "") + yen(Math.abs(profit));
+  $("sProfit").className = "v " + (profit >= 0 ? "pos" : "neg");
+}
+
+// ---------- 参加者 ----------
+function renderAttendees() {
+  const q = normalizeXid($("attSearch").value) || "";
+  const qRaw = $("attSearch").value.trim().toLowerCase();
+  const list = attendees.filter((a) => !qRaw || (a.name || "").toLowerCase().includes(qRaw) || a.key.includes(q));
+  $("attCount").textContent = `${attendees.length}人（受付済み ${checkins.size}人）`;
+  $("attBody").innerHTML = list.map((a) => {
+    const c = checkins.get(a.key);
+    return `<tr>
+      <td>${esc(a.name)}</td>
+      <td>@${esc(a.xid || a.key)}</td>
+      <td>${c ? `<span class="pill ok">受付済 ${esc(fmtTime(c.at))}</span>` : `<span class="pill">未</span>`}</td>
+      <td style="text-align:right;white-space:nowrap">
+        ${c ? `<button class="sub mini" data-act="uncheck" data-key="${esc(a.key)}">受付取消</button>` : ""}
+        <button class="danger mini" data-act="del" data-key="${esc(a.key)}">削除</button>
+      </td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted">参加者がいません</td></tr>`;
+}
+$("attSearch").oninput = renderAttendees;
+$("attBody").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const key = b.dataset.key, a = attendees.find((x) => x.key === key);
+  if (b.dataset.act === "uncheck") {
+    if (!confirm(`${a?.name || key} さんの受付を取り消しますか？`)) return;
+    await deleteDoc(doc(db, "events", eid, "checkins", key));
+    toast("受付を取り消しました");
+  } else if (b.dataset.act === "del") {
+    if (!confirm(`${a?.name || key} さんを参加者リストから削除しますか？`)) return;
+    await deleteDoc(doc(db, "events", eid, "attendees", key));
+    toast("削除しました");
+  }
+};
+
+// 貼り付けテキストを解析
+function parseImport(text) {
+  const ok = [], ng = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const raw = line.normalize("NFKC").trim();
+    if (!raw) return;
+    let xid = null, name = "";
+    const at = raw.match(/@([A-Za-z0-9_]{1,20})/);
+    const url = raw.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,20})/i);
+    if (at || url) {
+      const m = at || url;
+      xid = m[1];
+      name = raw.replace(m[0], "").replace(/https?:\/\/(www\.)?/i, "");
+    } else {
+      const parts = raw.split(/\t|,|，/).map((s) => s.trim()).filter(Boolean);
+      const fields = parts.length >= 2 ? parts : raw.split(/\s+/);
+      const idx = [...fields].reverse().findIndex((f) => /^[A-Za-z0-9_]{1,20}$/.test(f.normalize("NFKC")));
+      if (idx >= 0 && fields.length >= 2) {
+        const real = fields.length - 1 - idx;
+        xid = fields[real].normalize("NFKC");
+        name = fields.filter((_, j) => j !== real).join(" ");
+      }
+    }
+    name = (name || "").replace(/[\t,，]/g, " ").replace(/\s+/g, " ").trim();
+    const key = normalizeXid(xid);
+    if (!xid || !XID_RE.test(key)) { ng.push(`${i + 1}行目：${raw}`); return; }
+    ok.push({ key, xid, name: name || xid });
+  });
+  const map = new Map(ok.map((o) => [o.key, o]));
+  return { ok: [...map.values()], ng };
+}
+$("importText").oninput = () => {
+  const { ok, ng } = parseImport($("importText").value);
+  $("importPreview").innerHTML = (ok.length ? `${ok.length}人を読み取りました（例：${esc(ok.slice(0, 3).map((o) => `${o.name} @${o.xid}`).join("、"))}）` : "")
+    + (ng.length ? `<div class="error" style="margin-top:6px">X IDが見つからない行：<br>${ng.map(esc).join("<br>")}</div>` : "");
+};
+$("importBtn").onclick = async () => {
+  const { ok, ng } = parseImport($("importText").value);
+  if (!ok.length) return toast("追加できる行がありません");
+  if (!confirm(`${ok.length}人を参加者リストに追加します。` + (ng.length ? `\n（X IDが見つからない${ng.length}行は追加されません）` : ""))) return;
+  $("importBtn").disabled = true;
+  try {
+    for (let i = 0; i < ok.length; i += 400) {
+      const b = writeBatch(db);
+      ok.slice(i, i + 400).forEach((o) => b.set(doc(db, "events", eid, "attendees", o.key), { name: o.name, xid: o.xid, addedAt: serverTimestamp() }));
+      await b.commit();
+    }
+    $("importText").value = ""; $("importPreview").textContent = "";
+    toast(`${ok.length}人を追加しました`);
+  } catch (e) { console.error(e); toast("追加に失敗しました"); }
+  finally { $("importBtn").disabled = false; }
+};
+$("clearAttBtn").onclick = async () => {
+  if (!attendees.length) return;
+  if (!confirm(`参加者リスト（${attendees.length}人）をすべて削除しますか？\n受付記録は残ります。`)) return;
+  await deleteInBatches(attendees.map((a) => doc(db, "events", eid, "attendees", a.key)));
+  toast("参加者リストを削除しました");
+};
+
+// ---------- 当日参加 ----------
+function renderWalkins() {
+  $("wkCount").textContent = `${walkins.length}人`;
+  $("wkBody").innerHTML = walkins.map((w) => `<tr><td>${esc(fmtTime(w.at))}</td><td>${yen(w.price)}</td><td style="text-align:right"><button class="danger mini" data-id="${esc(w.id)}">取消</button></td></tr>`).join("")
+    || `<tr><td colspan="3" class="muted">まだ記録がありません</td></tr>`;
+}
+$("wkBody").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (!confirm("この当日参加の記録を取り消しますか？")) return;
+  await deleteDoc(doc(db, "events", eid, "walkins", b.dataset.id));
+  toast("取り消しました");
+};
+
+// ---------- 削除 ----------
+async function deleteInBatches(refs) {
+  for (let i = 0; i < refs.length; i += 400) {
+    const b = writeBatch(db);
+    refs.slice(i, i + 400).forEach((r) => b.delete(r));
+    await b.commit();
+  }
+}
+$("deleteEventBtn").onclick = async () => {
+  if (!confirm(`「${ev.name}」を削除しますか？\n参加者リスト・受付記録もすべて削除され、元に戻せません。`)) return;
+  if (prompt("確認のため「削除」と入力してください") !== "削除") return;
+  const id = eid;
+  evUnsubs.forEach((u) => u()); evUnsubs = [];
+  const refs = [];
+  for (const sub of ["attendees", "checkins", "walkins", "staff", "secret"]) {
+    (await getDocs(collection(db, "events", id, sub))).docs.forEach((d) => refs.push(d.ref));
+  }
+  await deleteInBatches(refs);
+  await deleteDoc(doc(db, "events", id));
+  eid = null;
+  localStorage.removeItem("qru_admin_event");
+  toast("イベントを削除しました");
+};
+</script>
+</body>
+</html>
