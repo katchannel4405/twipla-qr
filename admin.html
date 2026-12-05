@@ -122,13 +122,27 @@
       <!-- 参加者リスト -->
       <div class="card">
         <h2>参加者リスト（ツイプラ組）　<span class="muted small" id="attCount"></span></h2>
-        <details>
-          <summary style="cursor:pointer;font-weight:600">参加者をまとめて追加する</summary>
-          <p class="muted small">1行に1人ずつ「名前」と「X ID」を貼り付けてください。区切りはタブ・カンマ・スペースのどれでもOKです。<br>例：<code>山田太郎 @yamada_t</code>　／　<code>山田太郎,yamada_t</code><br>同じX IDがすでにいる場合は名前が上書きされます。</p>
-          <textarea id="importText" placeholder="山田太郎 @yamada_t&#10;佐藤花子 @hanako_s"></textarea>
+        <div style="background:#faf9f6;border:1px solid var(--line);border-radius:12px;padding:14px">
+          <b>ツイプラから参加者を取り込む</b>
+          <label>① ツイプラのイベントページのURL</label>
+          <div class="row">
+            <input id="twiplaUrl" type="text" inputmode="url" placeholder="https://twipla.jp/events/...">
+            <button class="sub" id="openTwipla" style="flex:none">ツイプラを開く</button>
+          </div>
+          <p class="muted small" style="margin:8px 0 0">② 開いたページ（印刷用の参加者リストページがおすすめ）で「すべて選択」→「コピー」<br>③ 下の欄に貼り付け（ページ全体を貼ってもOK。@IDとそのすぐ下の名前だけを自動で読み取ります）</p>
+          <textarea id="importText" style="margin-top:8px" placeholder="ここに貼り付け"></textarea>
           <div id="importPreview" class="muted small" style="margin:8px 0"></div>
           <button id="importBtn">確認して追加</button>
-        </details>
+          <p class="muted small" style="margin:8px 0 0">同じX IDの人がいる場合は名前が上書きされます。表計算ソフトからのコピー（名前とX IDの列）や「山田太郎 @yamada_t」の形式にも対応しています。</p>
+        </div>
+        <div style="background:#faf9f6;border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:12px">
+          <b>1人ずつ追加</b>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap">
+            <input id="addName" type="text" placeholder="名前" style="min-width:140px">
+            <div class="xid-input" style="min-width:160px"><span>@</span><input id="addXid" type="text" inputmode="email" autocapitalize="off" spellcheck="false" placeholder="X ID"></div>
+            <button id="addOneBtn" style="flex:none">追加</button>
+          </div>
+        </div>
         <div class="row" style="margin-top:14px">
           <input id="attSearch" type="text" placeholder="名前・X IDで絞り込み">
         </div>
@@ -276,6 +290,7 @@ function fillForm() {
   $("fPriceTw").value = ev.priceTwipla ?? 0;
   $("fPriceWk").value = ev.priceWalkin ?? 0;
   $("fPublished").checked = !!ev.published;
+  $("twiplaUrl").value = ev.twiplaUrl || "";
   $("fPerPerson").value = secret.perPersonCost ?? 0;
   $("costRows").innerHTML = "";
   (secret.fixedCosts || []).forEach((c) => addCostRow(c.label, c.amount));
@@ -393,8 +408,40 @@ $("attBody").onclick = async (e) => {
   }
 };
 
+// ツイプラを開く（URLはイベントに保存しておく）
+$("openTwipla").onclick = async () => {
+  const u = $("twiplaUrl").value.trim();
+  if (!/^https:\/\/twipla\.jp\//.test(u)) return toast("https://twipla.jp/ で始まるURLを入力してください");
+  window.open(u, "_blank", "noopener");
+  if (u !== ev.twiplaUrl) { try { await updateDoc(doc(db, "events", eid), { twiplaUrl: u }); } catch (e) { console.error(e); } }
+};
+
 // 貼り付けテキストを解析
+// ツイプラのページ丸ごと貼り付け：「@ID」だけの行と、そのすぐ下の行（名前）を組にして読む
+function parseTwiplaPage(lines) {
+  const HANDLE = /^@([A-Za-z0-9_]{1,15})$/;
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(HANDLE);
+    if (!m) continue;
+    let name = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j]) continue;
+      if (!HANDLE.test(lines[j])) { name = lines[j].split("\t")[0].trim(); i = j; }
+      break;
+    }
+    out.push({ key: m[1].toLowerCase(), xid: m[1], name: name || m[1] });
+  }
+  return out;
+}
+
 function parseImport(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.normalize("NFKC").trim());
+  if (lines.some((l) => /^@[A-Za-z0-9_]{1,15}$/.test(l))) {
+    const map = new Map();
+    parseTwiplaPage(lines).forEach((o) => { if (!map.has(o.key)) map.set(o.key, o); });
+    return { ok: [...map.values()], ng: [] };
+  }
   const ok = [], ng = [];
   text.split(/\r?\n/).forEach((line, i) => {
     const raw = line.normalize("NFKC").trim();
@@ -424,10 +471,29 @@ function parseImport(text) {
   const map = new Map(ok.map((o) => [o.key, o]));
   return { ok: [...map.values()], ng };
 }
-$("importText").oninput = () => {
+function renderImportPreview() {
   const { ok, ng } = parseImport($("importText").value);
-  $("importPreview").innerHTML = (ok.length ? `${ok.length}人を読み取りました（例：${esc(ok.slice(0, 3).map((o) => `${o.name} @${o.xid}`).join("、"))}）` : "")
+  $("importPreview").innerHTML = (ok.length ? `<b>${ok.length}人を読み取りました</b>（このあと「確認して追加」で登録）<div style="max-height:180px;overflow:auto;margin-top:6px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 10px">${ok.map((o) => `${esc(o.name)}　<span style="color:var(--sub)">@${esc(o.xid)}</span>`).join("<br>")}</div>` : ($("importText").value.trim() ? "読み取れる参加者が見つかりませんでした" : ""))
     + (ng.length ? `<div class="error" style="margin-top:6px">X IDが見つからない行：<br>${ng.map(esc).join("<br>")}</div>` : "");
+}
+$("importText").oninput = renderImportPreview;
+
+// 1人ずつ手動で追加
+$("addXid").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("addOneBtn").click(); };
+$("addOneBtn").onclick = async () => {
+  const name = $("addName").value.trim();
+  const xid = $("addXid").value.normalize("NFKC").trim().replace(/^@+/, "");
+  const key = normalizeXid(xid);
+  if (!XID_RE.test(key)) return toast("X IDを正しく入力してください（@のあとの英数字）");
+  if (attendees.some((a) => a.key === key) && !confirm(`@${xid} はすでにリストにいます。名前を上書きしますか？`)) return;
+  $("addOneBtn").disabled = true;
+  try {
+    await setDoc(doc(db, "events", eid, "attendees", key), { name: name || xid, xid, addedAt: serverTimestamp() });
+    $("addName").value = ""; $("addXid").value = "";
+    toast(`${name || xid} さんを追加しました`);
+    $("addName").focus();
+  } catch (e) { console.error(e); toast("追加に失敗しました"); }
+  finally { $("addOneBtn").disabled = false; }
 };
 $("importBtn").onclick = async () => {
   const { ok, ng } = parseImport($("importText").value);
