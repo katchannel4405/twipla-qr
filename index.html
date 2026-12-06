@@ -42,7 +42,11 @@
       <div id="tkEvDate" class="muted small"></div>
       <div style="font-size:1.6rem;font-weight:800;margin:14px 0 2px;word-break:break-all"><span id="tkName"></span> 様</div>
       <div id="tkXid" class="muted"></div>
-      <div class="qrbox" style="margin-top:14px"><img id="tkQr" alt="入場用QRコード"></div>
+      <div id="tkGate" class="notice hidden" style="margin-top:14px;text-align:center">
+        <div style="font-weight:700;font-size:1.05rem;line-height:1.7">興味ありの方の受付が始まったら<br>受付へお進みください</div>
+        <button class="block" id="tkGateOk" style="margin-top:12px">はい</button>
+      </div>
+      <div id="tkQrWrap"><div class="qrbox" style="margin-top:14px"><img id="tkQr" alt="入場用QRコード"></div></div>
       <p class="muted small" style="margin:12px 0 0">受付でこの画面をご提示ください</p>
     </div>
     <div class="notice stack">
@@ -124,6 +128,9 @@ async function tryLookup(raw, silent) {
     $("tkName").textContent = a.name || a.xid || key;
     $("tkXid").textContent = "@" + (a.xid || key);
     $("tkQr").src = qrDataUrl(`${QR_PREFIX}:${current.id}:${key}`, 8);
+    const interest = a.type === "interest";
+    $("tkGate").classList.toggle("hidden", !interest);
+    $("tkQrWrap").classList.toggle("hidden", interest);
     show("vTicket");
   } catch (e) {
     console.error(e);
@@ -133,6 +140,7 @@ async function tryLookup(raw, silent) {
   }
 }
 
+$("tkGateOk").onclick = () => { $("tkGate").classList.add("hidden"); $("tkQrWrap").classList.remove("hidden"); };
 $("xidForm").onsubmit = (e) => { e.preventDefault(); tryLookup($("xid").value, false); };
 $("backToEvents").onclick = () => { fixedEvent = null; showEvents(); };
 $("otherXid").onclick = () => { localStorage.removeItem(memKey(current.id)); $("xid").value = ""; showInput(); };

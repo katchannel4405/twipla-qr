@@ -52,7 +52,10 @@
 
       <!-- 統計 -->
       <div class="card">
-        <h2>集計</h2>
+        <div class="row tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+          <h2 style="margin:0">集計</h2>
+          <div class="row tight" style="gap:8px"><span class="muted small">興味ありの受付：</span><span id="interestState" class="pill"></span><button class="sub mini" id="interestToggle"></button></div>
+        </div>
         <div class="stat-grid">
           <div class="stat"><div class="k">ツイプラ組 来場</div><div class="v" id="sTwCount">0</div><div class="muted small" id="sTwOf"></div></div>
           <div class="stat"><div class="k">ツイプラ組 売上</div><div class="v" id="sTwSum">¥0</div></div>
@@ -132,7 +135,10 @@
           <p class="muted small" style="margin:8px 0 0">② 開いたページ（印刷用の参加者リストページがおすすめ）で「すべて選択」→「コピー」<br>③ 下の欄に貼り付け（ページ全体を貼ってもOK。@IDとそのすぐ下の名前だけを自動で読み取ります）</p>
           <textarea id="importText" style="margin-top:8px" placeholder="ここに貼り付け"></textarea>
           <div id="importPreview" class="muted small" style="margin:8px 0"></div>
-          <button id="importBtn">確認して追加</button>
+          <div class="row tight" style="flex-wrap:wrap;gap:8px">
+            <select id="importType" style="width:auto"><option value="join">参加表明として追加</option><option value="interest">興味ありとして追加</option></select>
+            <button id="importBtn">確認して追加</button>
+          </div>
           <p class="muted small" style="margin:8px 0 0">同じX IDの人がいる場合は名前が上書きされます。表計算ソフトからのコピー（名前とX IDの列）や「山田太郎 @yamada_t」の形式にも対応しています。</p>
         </div>
         <div style="background:#faf9f6;border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:12px">
@@ -140,6 +146,7 @@
           <div class="row" style="margin-top:8px;flex-wrap:wrap">
             <input id="addName" type="text" placeholder="名前" style="min-width:140px">
             <div class="xid-input" style="min-width:160px"><span>@</span><input id="addXid" type="text" inputmode="email" autocapitalize="off" spellcheck="false" placeholder="X ID"></div>
+            <select id="addType" style="width:auto;flex:none"><option value="join">参加表明</option><option value="interest">興味あり</option></select>
             <button id="addOneBtn" style="flex:none">追加</button>
           </div>
         </div>
@@ -148,7 +155,7 @@
         </div>
         <div style="overflow-x:auto;margin-top:8px">
           <table>
-            <thead><tr><th>名前</th><th>X ID</th><th>受付</th><th></th></tr></thead>
+            <thead><tr><th>名前</th><th>X ID</th><th>区分</th><th>受付</th><th></th></tr></thead>
             <tbody id="attBody"></tbody>
           </table>
         </div>
@@ -188,6 +195,8 @@ function show(v) { $("loading").classList.add("hidden"); ["vLogin", "vMain"].for
 let events = [], eid = null, ev = {}, secret = {}, attendees = [], checkins = new Map(), walkins = [], staffCount = 0;
 let evUnsubs = [], listUnsub = null;
 
+const typeOf = (a) => (a && a.type === "interest" ? "interest" : "join");
+const TYPE_LABEL = { join: "参加表明", interest: "興味あり" };
 const newPin = () => String(Math.floor(Math.random() * 1000000)).padStart(6, "0");
 const num = (v) => Math.max(0, parseInt(v, 10) || 0);
 
@@ -259,7 +268,7 @@ function selectEvent(id) {
   evUnsubs.push(onSnapshot(doc(db, "events", id), (s) => {
     if (!s.exists()) return;
     ev = { ...s.data(), _loaded: true };
-    tryFill(); renderShare(); renderStats();
+    tryFill(); renderShare(); renderStats(); renderInterestState();
   }));
   evUnsubs.push(onSnapshot(doc(db, "events", id, "secret", "config"), (s) => {
     secret = { ...(s.exists() ? s.data() : {}), _loaded: true };
@@ -352,6 +361,20 @@ $("revokeBtn").onclick = async () => {
   toast("端末をすべて解除し、PINを変更しました");
 };
 
+// ---------- 興味ありの受付モード ----------
+function renderInterestState() {
+  const on = !!ev.interestOpen;
+  $("interestState").textContent = on ? "受付中" : "停止中";
+  $("interestState").className = "pill" + (on ? " ok" : "");
+  $("interestToggle").textContent = on ? "停止する" : "開始する";
+}
+$("interestToggle").onclick = async () => {
+  const on = !ev.interestOpen;
+  if (!confirm(on ? "興味ありの方の受付を開始しますか？（全受付端末に反映されます）" : "興味ありの方の受付を停止しますか？")) return;
+  await updateDoc(doc(db, "events", eid), { interestOpen: on });
+  toast(on ? "興味ありの受付を開始しました" : "興味ありの受付を停止しました");
+};
+
 // ---------- 集計 ----------
 function renderStats() {
   const tw = [...checkins.values()];
@@ -363,7 +386,9 @@ function renderStats() {
   const cost = per * total + fixed;
   const profit = revenue - cost;
   $("sTwCount").textContent = twCount + "人";
-  $("sTwOf").textContent = `参加表明 ${attendees.length}人中`;
+  const joinN = attendees.filter((a) => typeOf(a) === "join").length, intN = attendees.length - joinN;
+  const intCame = tw.filter((c) => c.type === "interest").length;
+  $("sTwOf").textContent = `参加表明 ${joinN}人・興味あり ${intN}人中` + (intCame ? `（うち興味あり ${intCame}人）` : "");
   $("sTwSum").textContent = yen(twSum);
   $("sWkCount").textContent = wkCount + "人";
   $("sWkSum").textContent = yen(wkSum);
@@ -380,18 +405,21 @@ function renderAttendees() {
   const q = normalizeXid($("attSearch").value) || "";
   const qRaw = $("attSearch").value.trim().toLowerCase();
   const list = attendees.filter((a) => !qRaw || (a.name || "").toLowerCase().includes(qRaw) || a.key.includes(q));
-  $("attCount").textContent = `${attendees.length}人（受付済み ${checkins.size}人）`;
+  const joinN = attendees.filter((a) => typeOf(a) === "join").length;
+  $("attCount").textContent = `参加表明 ${joinN}人・興味あり ${attendees.length - joinN}人（受付済み ${checkins.size}人）`;
   $("attBody").innerHTML = list.map((a) => {
     const c = checkins.get(a.key);
     return `<tr>
       <td>${esc(a.name)}</td>
       <td>@${esc(a.xid || a.key)}</td>
+      <td><span class="pill${typeOf(a) === "interest" ? "" : " ok"}">${TYPE_LABEL[typeOf(a)]}</span></td>
       <td>${c ? `<span class="pill ok">受付済 ${esc(fmtTime(c.at))}</span>` : `<span class="pill">未</span>`}</td>
       <td style="text-align:right;white-space:nowrap">
         ${c ? `<button class="sub mini" data-act="uncheck" data-key="${esc(a.key)}">受付取消</button>` : ""}
+        <button class="sub mini" data-act="type" data-key="${esc(a.key)}">区分変更</button>
         <button class="danger mini" data-act="del" data-key="${esc(a.key)}">削除</button>
       </td></tr>`;
-  }).join("") || `<tr><td colspan="4" class="muted">参加者がいません</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted">参加者がいません</td></tr>`;
 }
 $("attSearch").oninput = renderAttendees;
 $("attBody").onclick = async (e) => {
@@ -401,6 +429,11 @@ $("attBody").onclick = async (e) => {
     if (!confirm(`${a?.name || key} さんの受付を取り消しますか？`)) return;
     await deleteDoc(doc(db, "events", eid, "checkins", key));
     toast("受付を取り消しました");
+  } else if (b.dataset.act === "type") {
+    const to = typeOf(a) === "interest" ? "join" : "interest";
+    if (!confirm(`${a?.name || key} さんを「${TYPE_LABEL[to]}」に変更しますか？`)) return;
+    await updateDoc(doc(db, "events", eid, "attendees", key), { type: to });
+    toast(`「${TYPE_LABEL[to]}」に変更しました`);
   } else if (b.dataset.act === "del") {
     if (!confirm(`${a?.name || key} さんを参加者リストから削除しますか？`)) return;
     await deleteDoc(doc(db, "events", eid, "attendees", key));
@@ -485,12 +518,13 @@ $("addOneBtn").onclick = async () => {
   const xid = $("addXid").value.normalize("NFKC").trim().replace(/^@+/, "");
   const key = normalizeXid(xid);
   if (!XID_RE.test(key)) return toast("X IDを正しく入力してください（@のあとの英数字）");
-  if (attendees.some((a) => a.key === key) && !confirm(`@${xid} はすでにリストにいます。名前を上書きしますか？`)) return;
+  const type = $("addType").value;
+  if (attendees.some((a) => a.key === key) && !confirm(`@${xid} はすでにリストにいます。名前と区分を上書きしますか？`)) return;
   $("addOneBtn").disabled = true;
   try {
-    await setDoc(doc(db, "events", eid, "attendees", key), { name: name || xid, xid, addedAt: serverTimestamp() });
+    await setDoc(doc(db, "events", eid, "attendees", key), { name: name || xid, xid, type, addedAt: serverTimestamp() });
     $("addName").value = ""; $("addXid").value = "";
-    toast(`${name || xid} さんを追加しました`);
+    toast(`${name || xid} さんを${TYPE_LABEL[type]}で追加しました`);
     $("addName").focus();
   } catch (e) { console.error(e); toast("追加に失敗しました"); }
   finally { $("addOneBtn").disabled = false; }
@@ -498,16 +532,17 @@ $("addOneBtn").onclick = async () => {
 $("importBtn").onclick = async () => {
   const { ok, ng } = parseImport($("importText").value);
   if (!ok.length) return toast("追加できる行がありません");
-  if (!confirm(`${ok.length}人を参加者リストに追加します。` + (ng.length ? `\n（X IDが見つからない${ng.length}行は追加されません）` : ""))) return;
+  const type = $("importType").value;
+  if (!confirm(`${ok.length}人を「${TYPE_LABEL[type]}」として追加します。\n（すでにリストにいる人は名前と区分が上書きされます）` + (ng.length ? `\n（X IDが見つからない${ng.length}行は追加されません）` : ""))) return;
   $("importBtn").disabled = true;
   try {
     for (let i = 0; i < ok.length; i += 400) {
       const b = writeBatch(db);
-      ok.slice(i, i + 400).forEach((o) => b.set(doc(db, "events", eid, "attendees", o.key), { name: o.name, xid: o.xid, addedAt: serverTimestamp() }));
+      ok.slice(i, i + 400).forEach((o) => b.set(doc(db, "events", eid, "attendees", o.key), { name: o.name, xid: o.xid, type, addedAt: serverTimestamp() }));
       await b.commit();
     }
     $("importText").value = ""; $("importPreview").textContent = "";
-    toast(`${ok.length}人を追加しました`);
+    toast(`${ok.length}人を${TYPE_LABEL[type]}で追加しました`);
   } catch (e) { console.error(e); toast("追加に失敗しました"); }
   finally { $("importBtn").disabled = false; }
 };

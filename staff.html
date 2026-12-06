@@ -41,6 +41,13 @@
       <div class="stat"><div class="k">ツイプラ組 受付済み</div><div class="v" id="cntTw">0</div></div>
       <div class="stat"><div class="k">当日参加</div><div class="v" id="cntWk">0</div></div>
     </div>
+    <div id="modeCard" class="card" style="display:flex;align-items:center;gap:12px;padding:12px 14px">
+      <div style="flex:1">
+        <div class="muted small">興味ありの方の受付</div>
+        <div id="modeText" style="font-weight:700"></div>
+      </div>
+      <button class="sub" id="modeBtn" style="flex:none"></button>
+    </div>
     <div class="stack">
       <button class="block big" id="scanBtn">📷 QRコードを読み取る</button>
       <button class="block big sub" id="walkBtn">＋ 当日参加（<span id="walkPrice"></span>）</button>
@@ -89,7 +96,7 @@
 <script type="module">
 import { db, auth, authReady, isAdminUser, normalizeXid, XID_RE, yen, fmtTime, toast, QR_PREFIX } from "./common.js";
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, getDoc, setDoc, deleteDoc, addDoc, collection, getDocs, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const $ = (id) => document.getElementById(id);
 const views = ["vJoin", "vMain", "vManual"];
@@ -142,6 +149,7 @@ async function startMain(e) {
     $("walkPrice").textContent = yen(ev.priceWalkin);
     $("wkPrice2").textContent = yen(ev.priceWalkin);
     $("twPrice").textContent = yen(ev.priceTwipla);
+    renderMode();
   }, onErr));
   unsubs.push(onSnapshot(collection(db, "events", eid, "checkins"), (s) => { $("cntTw").textContent = s.size; }, onErr));
   unsubs.push(onSnapshot(collection(db, "events", eid, "walkins"), (s) => { $("cntWk").textContent = s.size; }, onErr));
@@ -154,6 +162,23 @@ async function keepAwake() {
   try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => wakeLock = null); } } catch (e) {}
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && eid) keepAwake(); });
+
+// ---------- 興味ありの受付モード（全端末で共有） ----------
+function renderMode() {
+  const on = !!ev.interestOpen;
+  $("modeText").textContent = on ? "受付中（参加表明＋興味あり）" : "停止中（参加表明の方のみ）";
+  $("modeText").style.color = on ? "#5fd38d" : "";
+  $("modeCard").style.borderColor = on ? "#1f9d55" : "";
+  $("modeBtn").textContent = on ? "停止する" : "開始する";
+}
+$("modeBtn").onclick = async () => {
+  const on = !ev.interestOpen;
+  if (!confirm(on ? "興味ありの方の受付を開始しますか？\n（すべての受付端末に反映されます）" : "興味ありの方の受付を停止しますか？\n（すべての受付端末に反映されます）")) return;
+  $("modeBtn").disabled = true;
+  try { await updateDoc(doc(db, "events", eid), { interestOpen: on }); }
+  catch (e) { console.error(e); toast("切り替えできませんでした。通信状態を確認してください。"); }
+  finally { $("modeBtn").disabled = false; }
+};
 
 // ---------- 結果表示 ----------
 let afterResult = null;
@@ -175,16 +200,20 @@ async function checkin(key) {
   const aSnap = await getDoc(doc(db, "events", eid, "attendees", key));
   if (!aSnap.exists()) return { kind: "ng", data: { label: "参加者リストに見つかりません", name: "@" + key, note: "当日参加として受付してください" } };
   const a = aSnap.data();
+  const type = a.type === "interest" ? "interest" : "join";
+  if (type === "interest" && !ev.interestOpen) {
+    return { kind: "ng", data: { label: "興味ありの方です", name: "現在参加表明中の方の受付中です", xid: (a.name || key) + " 様（@" + (a.xid || key) + "）" } };
+  }
   const ref = doc(db, "events", eid, "checkins", key);
   const price = Number(ev.priceTwipla) || 0;
   const res = await runTransaction(db, async (tx) => {
     const c = await tx.get(ref);
     if (c.exists()) return { already: true, at: c.data().at };
-    tx.set(ref, { name: a.name || "", xid: a.xid || key, price, at: serverTimestamp(), by: user.uid });
+    tx.set(ref, { name: a.name || "", xid: a.xid || key, type, price, at: serverTimestamp(), by: user.uid });
     return { already: false };
   });
   if (res.already) return { kind: "warn", data: { label: "すでに受付済みです", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), note: res.at ? "受付時刻 " + fmtTime(res.at) : "" } };
-  return { kind: "ok", data: { label: "参加者", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), price: yen(price), note: "お酒を飲まれる方は身分証を確認してください" } };
+  return { kind: "ok", data: { label: type === "interest" ? "興味あり" : "参加表明", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), price: yen(price), note: "お酒を飲まれる方は身分証を確認してください" } };
 }
 
 async function handleCode(text, resume) {
