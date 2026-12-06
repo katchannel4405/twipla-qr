@@ -35,6 +35,7 @@
 
   <!-- 受付メイン -->
   <section id="vMain" class="hidden">
+    <div id="netBar" class="notice hidden" style="margin-bottom:12px"></div>
     <div class="muted small">受付中のイベント</div>
     <h1 id="evName" style="margin-top:2px"></h1>
     <div class="counter" style="margin-bottom:14px">
@@ -105,6 +106,7 @@ function show(v) { $("loading").classList.add("hidden"); views.forEach((x) => $(
 const LS_EVENT = "qru_staff_event";
 const LS_WALK = (eid) => "qru_walk_" + eid;
 let user = null, eid = null, ev = {}, unsubs = [];
+let attMap = new Map(), attLoaded = false, ckMap = new Map(), pendingCk = 0, pendingWk = 0;
 
 // ---------- 登録 ----------
 async function join(e, pin) {
@@ -137,13 +139,15 @@ function stopMain() { unsubs.forEach((u) => u()); unsubs = []; }
 async function startMain(e) {
   stopMain();
   eid = e;
+  attMap = new Map(); attLoaded = false; ckMap = new Map(); pendingCk = 0; pendingWk = 0;
   if (!isAdminUser(user)) {
-    const me = await getDoc(doc(db, "events", eid, "staff", user.uid));
-    if (!me.exists()) { localStorage.removeItem(LS_EVENT); return showJoin("この端末の登録が解除されています。もう一度登録してください。"); }
+    let me = null;
+    try { me = await getDoc(doc(db, "events", eid, "staff", user.uid)); } catch (err) { console.warn("オフラインのため登録確認を省略", err); }
+    if (me && !me.exists()) { localStorage.removeItem(LS_EVENT); return showJoin("この端末の登録が解除されています。もう一度登録してください。"); }
   }
   const onErr = (err) => { console.error(err); if (err.code === "permission-denied") { localStorage.removeItem(LS_EVENT); showJoin("この端末の登録が解除されました。"); } };
   unsubs.push(onSnapshot(doc(db, "events", eid), (s) => {
-    if (!s.exists()) { localStorage.removeItem(LS_EVENT); showJoin("イベントが削除されました。"); return; }
+    if (!s.exists()) { if (!s.metadata.fromCache) { localStorage.removeItem(LS_EVENT); showJoin("イベントが削除されました。"); } return; }
     ev = s.data();
     $("evName").textContent = ev.name || "";
     $("walkPrice").textContent = yen(ev.priceWalkin);
@@ -151,11 +155,42 @@ async function startMain(e) {
     $("twPrice").textContent = yen(ev.priceTwipla);
     renderMode();
   }, onErr));
-  unsubs.push(onSnapshot(collection(db, "events", eid, "checkins"), (s) => { $("cntTw").textContent = s.size; }, onErr));
-  unsubs.push(onSnapshot(collection(db, "events", eid, "walkins"), (s) => { $("cntWk").textContent = s.size; }, onErr));
+  // 参加者リストを端末に保存しておく（オフラインでも照合できるように）
+  unsubs.push(onSnapshot(collection(db, "events", eid, "attendees"), (s) => {
+    attMap = new Map(s.docs.map((d) => [d.id, d.data()]));
+    attLoaded = true;
+  }, (err) => { console.error("参加者リストを保存できませんでした", err); }));
+  unsubs.push(onSnapshot(collection(db, "events", eid, "checkins"), { includeMetadataChanges: true }, (s) => {
+    ckMap = new Map(s.docs.map((d) => [d.id, d.data({ serverTimestamps: "estimate" })]));
+    pendingCk = s.docs.filter((d) => d.metadata.hasPendingWrites).length;
+    $("cntTw").textContent = s.size;
+    renderNet();
+  }, onErr));
+  unsubs.push(onSnapshot(collection(db, "events", eid, "walkins"), { includeMetadataChanges: true }, (s) => {
+    pendingWk = s.docs.filter((d) => d.metadata.hasPendingWrites).length;
+    $("cntWk").textContent = s.size;
+    renderNet();
+  }, onErr));
   show("vMain");
   keepAwake();
 }
+
+// ---------- 通信状態 ----------
+function renderNet() {
+  const pending = pendingCk + pendingWk;
+  const bar = $("netBar");
+  if (!navigator.onLine) {
+    bar.textContent = `📴 オフラインです。受付は端末に保存し、通信が戻ったら自動で送信します` + (pending ? `（未送信 ${pending}件）` : "");
+    bar.classList.remove("hidden");
+  } else if (pending) {
+    bar.textContent = `🔄 送信中…（未送信 ${pending}件）`;
+    bar.classList.remove("hidden");
+  } else {
+    bar.classList.add("hidden");
+  }
+}
+window.addEventListener("online", renderNet);
+window.addEventListener("offline", renderNet);
 
 let wakeLock = null;
 async function keepAwake() {
@@ -174,10 +209,8 @@ function renderMode() {
 $("modeBtn").onclick = async () => {
   const on = !ev.interestOpen;
   if (!confirm(on ? "興味ありの方の受付を開始しますか？\n（すべての受付端末に反映されます）" : "興味ありの方の受付を停止しますか？\n（すべての受付端末に反映されます）")) return;
-  $("modeBtn").disabled = true;
-  try { await updateDoc(doc(db, "events", eid), { interestOpen: on }); }
-  catch (e) { console.error(e); toast("切り替えできませんでした。通信状態を確認してください。"); }
-  finally { $("modeBtn").disabled = false; }
+  updateDoc(doc(db, "events", eid), { interestOpen: on }).catch((e) => { console.error(e); toast("切り替えできませんでした"); });
+  if (!navigator.onLine) toast("通信が戻ったら他の端末にも反映されます");
 };
 
 // ---------- 結果表示 ----------
@@ -197,22 +230,23 @@ $("rNext").onclick = () => { $("result").classList.add("hidden"); $("result").cl
 // ---------- ツイプラ組の受付 ----------
 async function checkin(key) {
   if (!XID_RE.test(key)) return { kind: "ng", data: { label: "読み取りエラー", name: "X IDが正しくありません" } };
-  const aSnap = await getDoc(doc(db, "events", eid, "attendees", key));
-  if (!aSnap.exists()) return { kind: "ng", data: { label: "参加者リストに見つかりません", name: "@" + key, note: "当日参加として受付してください" } };
-  const a = aSnap.data();
+  let a = attMap.get(key);
+  if (!a && !attLoaded) {
+    const aSnap = await getDoc(doc(db, "events", eid, "attendees", key));
+    if (aSnap.exists()) a = aSnap.data();
+  }
+  if (!a) return { kind: "ng", data: { label: "参加者リストに見つかりません", name: "@" + key, note: "当日参加として受付してください" } };
   const type = a.type === "interest" ? "interest" : "join";
   if (type === "interest" && !ev.interestOpen) {
     return { kind: "ng", data: { label: "興味ありの方です", name: "現在参加表明中の方の受付中です", xid: (a.name || key) + " 様（@" + (a.xid || key) + "）" } };
   }
-  const ref = doc(db, "events", eid, "checkins", key);
+  const c = ckMap.get(key);
+  if (c) return { kind: "warn", data: { label: "すでに受付済みです", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), note: c.at ? "受付時刻 " + fmtTime(c.at) : "" } };
   const price = Number(ev.priceTwipla) || 0;
-  const res = await runTransaction(db, async (tx) => {
-    const c = await tx.get(ref);
-    if (c.exists()) return { already: true, at: c.data().at };
-    tx.set(ref, { name: a.name || "", xid: a.xid || key, type, price, at: serverTimestamp(), by: user.uid });
-    return { already: false };
-  });
-  if (res.already) return { kind: "warn", data: { label: "すでに受付済みです", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), note: res.at ? "受付時刻 " + fmtTime(res.at) : "" } };
+  const data = { name: a.name || "", xid: a.xid || key, type, price, at: serverTimestamp(), by: user.uid };
+  ckMap.set(key, { ...data, at: new Date() });
+  // 端末に保存してすぐ表示。送信は通信が戻り次第自動（別端末で先に受付済みなら1件にまとまる）
+  setDoc(doc(db, "events", eid, "checkins", key), data).catch((e) => console.warn("受付記録の送信が拒否されました（他端末で受付済み等）", e));
   return { kind: "ok", data: { label: type === "interest" ? "興味あり" : "参加表明", name: (a.name || key) + " 様", xid: "@" + (a.xid || key), price: yen(price), note: "お酒を飲まれる方は身分証を確認してください" } };
 }
 
@@ -288,7 +322,8 @@ $("walkBtn").onclick = async () => {
   $("walkBtn").disabled = true;
   try {
     const price = Number(ev.priceWalkin) || 0;
-    const ref = await addDoc(collection(db, "events", eid, "walkins"), { price, at: serverTimestamp(), by: user.uid });
+    const ref = doc(collection(db, "events", eid, "walkins"));
+    setDoc(ref, { price, at: serverTimestamp(), by: user.uid }).catch((e) => console.error(e));
     const stack = JSON.parse(localStorage.getItem(LS_WALK(eid)) || "[]");
     stack.push(ref.id);
     localStorage.setItem(LS_WALK(eid), JSON.stringify(stack.slice(-50)));
@@ -302,7 +337,7 @@ $("undoBtn").onclick = async () => {
   if (!id) return toast("この端末で取り消せる当日参加はありません");
   if (!confirm("直前に記録した当日参加を1件取り消しますか？")) return;
   try {
-    await deleteDoc(doc(db, "events", eid, "walkins", id));
+    deleteDoc(doc(db, "events", eid, "walkins", id)).catch((e) => console.error(e));
     stack.pop();
     localStorage.setItem(LS_WALK(eid), JSON.stringify(stack));
     toast("当日参加を1件取り消しました");
@@ -330,6 +365,9 @@ $("leaveBtn").onclick = async (e) => {
   eid = null;
   showJoin();
 };
+
+// ---------- 画面ファイルを端末に保存（オフラインでも開けるように） ----------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn(e));
 
 // ---------- 起動 ----------
 (async () => {

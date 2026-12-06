@@ -1,10 +1,19 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { firebaseConfig, ADMIN_EMAIL } from "./config.js";
 
 export const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+// データを端末(IndexedDB)にも保存し、オフラインでも読み書きできるようにする
+function makeDb() {
+  try {
+    return initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  } catch (e) {
+    console.warn("端末保存が使えないため通常モードで動作します", e);
+    return initializeFirestore(app, { localCache: memoryLocalCache() });
+  }
+}
+export const db = makeDb();
 export const auth = getAuth(app);
 export { ADMIN_EMAIL };
 
